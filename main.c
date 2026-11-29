@@ -44,7 +44,7 @@
 UART_HandleTypeDef huart6;
 
 /* USER CODE BEGIN PV */
-static char password[PASSWORD_LENGTH];
+static char password[PASSWORD_LENGTH + 3] = "P:0000\n";
 static int current_password_length = 0;
 /* USER CODE END PV */
 
@@ -281,17 +281,25 @@ void decode_keypad_buffer(){
 	if('0' <= nextCharacter && '9' >= nextCharacter){
 		password[current_password_length] = nextCharacter;
 	}else if(nextCharacter == '*'){
-		// TODO: UART transmission of clear command
+		char message[PASSWORD_LENGTH + 2] = "P:";
+		message[2] = password;
+		HAL_UART_Transmit(&huart6, &message, sizeof(message), 1);
+		current_password_length = 0;
 	}else if(nextCharacter == "#"){
-		// TODO: Send password over
+		char message[] = "C\n";
+		HAL_UART_TRANSMIT(&huart6, &message, sizeof(message) - 1, 1);
 	}else if(nextCharacter == "A"){
-		// TODO: Send special message
+		char message[] = "M:HELP\n";
+		HAL_UART_Transmit(&huart6, &message, sizeof(message)-1, 1);
 	}else if(nextCharacter == "B"){
-			// TODO: Send special message
+		char message[] = "M:HELLO!\n";
+		HAL_UART_Transmit(&huart6, &message, sizeof(message)-1, 1);
 	}else if(nextCharacter == "C"){
-			// TODO: Send special message
+		char message[] = "M:Enter Password!\n";
+		HAL_UART_Transmit(&huart6, &message, sizeof(message)-1, 1);
 	}else if(nextCharacter == "D"){
-			// TODO: Send special message
+		char message[] = "M:Press \'*\' to clear!\n";
+		HAL_UART_Transmit(&huart6, &message, sizeof(message)-1, 1);
 	}
 }
 
