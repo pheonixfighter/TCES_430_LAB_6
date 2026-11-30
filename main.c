@@ -22,6 +22,7 @@
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
 #include "keypad.h"
+#include "string.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -32,6 +33,7 @@
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
 #define PASSWORD_LENGTH 4
+#define BT_LINE_MAX 32
 /* USER CODE END PD */
 
 /* Private macro -------------------------------------------------------------*/
@@ -46,8 +48,24 @@ UART_HandleTypeDef huart6;
 /* USER CODE BEGIN PV */
 static char password[PASSWORD_LENGTH + 3] = "P:0000\n";
 static int current_password_length = 0;
-static uint8_t rx_flag = 0;
-volatile uint8_t rx_byte;
+static uint8_t rx_byte;                    // HAL drops each received byte here
+static char    rx_build[BT_LINE_MAX + 1];  // line being assembled, byte by byte
+static uint8_t rx_len = 0;                 // chars currently in rx_build
+static uint8_t rx_discarding = 0;          // 1 = bad/too-long line, skip to next '\n'
+static char *system_status = "SYSTEM LOCKED";
+
+/* Hand-off from ISR to main loop.
+ * ISR writes rx_line then sets line_ready = 1.
+ * Main loop copies rx_line out, then clears line_ready = 0.
+ * While line_ready == 1 the ISR will NOT touch rx_line.
+ */
+static char             rx_line[BT_LINE_MAX + 1];
+static volatile uint8_t line_ready = 0;
+
+/* Debug counters - watch these in the debugger's Live Expressions view */
+static volatile uint32_t bt_lines_received = 0;
+static volatile uint32_t bt_lines_dropped  = 0;  // main loop busy, or line too long
+static volatile uint32_t bt_uart_errors    = 0;  // overrun / framing / noise
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -56,6 +74,7 @@ static void MPU_Config(void);
 static void MX_GPIO_Init(void);
 static void MX_USART6_UART_Init(void);
 /* USER CODE BEGIN PFP */
+void decode_keypad_buffer(void);   /* defined later in USER CODE 4; needs a prototype before main() */
 
 /* USER CODE END PFP */
 
@@ -72,7 +91,15 @@ int main(void)
 {
 
   /* USER CODE BEGIN 1 */
+	  extern volatile int keypad_character_buffer_index;  /* harmless if keypad.h already declares it */
 
+	  /* Non-blocking PI1 pattern state */
+	  uint8_t  led_pulses_left = 0;   /* ON pulses still to do (0 = idle) */
+	  uint8_t  led_is_on       = 0;
+	  uint32_t led_on_ms       = 0;
+	  uint32_t led_off_ms      = 0;
+	  uint32_t led_phase_start = 0;   /* tick when the current ON/OFF phase began */
+	  uint32_t led_phase_len   = 0;   /* length of the current phase in ms */
   /* USER CODE END 1 */
 
   /* MPU Configuration--------------------------------------------------------*/
@@ -98,7 +125,8 @@ int main(void)
   MX_GPIO_Init();
   MX_USART6_UART_Init();
   /* USER CODE BEGIN 2 */
-
+  HAL_UART_Receive_IT(&huart6, &rx_byte, 1);
+  keypad_initialize();
   /* USER CODE END 2 */
 
   /* Infinite loop */
@@ -109,6 +137,68 @@ int main(void)
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
+	    /* 1) Keypad -> UART: one buffered key per pass */
+	    if (keypad_character_buffer_index > 0)
+	    {
+	      decode_keypad_buffer();
+	    }
+
+	    /* 2) Command lines from the phone ("G\n", "D\n", "A\n") */
+	    if (line_ready)
+	    {
+	      char cmd[BT_LINE_MAX + 1];
+	      uint8_t led_restart = 0;
+
+	      memcpy(cmd, rx_line, sizeof(cmd));   /* copy out first ... */
+	      line_ready = 0;                      /* ... then release the slot to the ISR */
+
+	      if (strcmp(cmd, "G") == 0)           /* PI1 ON for 2 seconds */
+	      {
+	        led_on_ms = 2000;
+	        led_off_ms = 0;
+	        led_pulses_left = 1;
+	        led_restart = 1;
+	      }
+	      else if (strcmp(cmd, "D") == 0)      /* PI1 rapid blink, 3 times */
+	      {
+	        led_on_ms = 100;
+	        led_off_ms = 100;
+	        led_pulses_left = 3;
+	        led_restart = 1;
+	      }
+	      else if (strcmp(cmd, "A") == 0)      /* reset the entered password */
+	      {
+	        current_password_length = 0;
+	        memcpy(password, "P:0000\n", sizeof(password));
+	      }
+
+	      if (led_restart)                     /* (re)start the pattern from a clean state */
+	      {
+	        HAL_GPIO_WritePin(GPIOI, GPIO_PIN_1, GPIO_PIN_RESET);
+	        led_is_on = 0;
+	        led_phase_len = 0;                 /* 0 => first step turns the LED on immediately */
+	        led_phase_start = HAL_GetTick();
+	      }
+	    }
+
+	    /* 3) Advance the PI1 pattern without blocking */
+	    if (led_pulses_left > 0 && (HAL_GetTick() - led_phase_start) >= led_phase_len)
+	    {
+	      led_phase_start = HAL_GetTick();
+	      if (led_is_on)
+	      {
+	        HAL_GPIO_WritePin(GPIOI, GPIO_PIN_1, GPIO_PIN_RESET);
+	        led_is_on = 0;
+	        led_pulses_left--;
+	        led_phase_len = led_off_ms;
+	      }
+	      else
+	      {
+	        HAL_GPIO_WritePin(GPIOI, GPIO_PIN_1, GPIO_PIN_SET);
+	        led_is_on = 1;
+	        led_phase_len = led_on_ms;
+	      }
+	    }
   }
   /* USER CODE END 3 */
 }
@@ -214,7 +304,7 @@ static void MX_GPIO_Init(void)
   HAL_GPIO_WritePin(GPIOB, GPIO_PIN_4, GPIO_PIN_RESET);
 
   /*Configure GPIO pin Output Level */
-  HAL_GPIO_WritePin(GPIOI, GPIO_PIN_0, GPIO_PIN_RESET);
+  HAL_GPIO_WritePin(GPIOI, GPIO_PIN_1|GPIO_PIN_0, GPIO_PIN_RESET);
 
   /*Configure GPIO pin Output Level */
   HAL_GPIO_WritePin(GPIOG, GPIO_PIN_7, GPIO_PIN_RESET);
@@ -228,6 +318,13 @@ static void MX_GPIO_Init(void)
   GPIO_InitStruct.Pull = GPIO_PULLUP;
   GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
   HAL_GPIO_Init(GPIOB, &GPIO_InitStruct);
+
+  /*Configure GPIO pin : PI1 */
+  GPIO_InitStruct.Pin = GPIO_PIN_1;
+  GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
+  GPIO_InitStruct.Pull = GPIO_NOPULL;
+  GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
+  HAL_GPIO_Init(GPIOI, &GPIO_InitStruct);
 
   /*Configure GPIO pin : PI0 */
   GPIO_InitStruct.Pin = GPIO_PIN_0;
@@ -278,40 +375,92 @@ static void MX_GPIO_Init(void)
 }
 
 /* USER CODE BEGIN 4 */
-void decode_keypad_buffer(){
+void decode_keypad_buffer(void){
 	char nextCharacter = keypad_buffer_return();
-	if('0' <= nextCharacter && '9' >= nextCharacter){
-		password[current_password_length] = nextCharacter;
-	}else if(nextCharacter == '*'){
-		char message[PASSWORD_LENGTH + 2] = "P:";
-		message[2] = password;
-		HAL_UART_Transmit(&huart6, &message, sizeof(message), 1);
-		current_password_length = 0;
-	}else if(nextCharacter == "#"){
+
+	if (nextCharacter >= '0' && nextCharacter <= '9'){
+		if (current_password_length < PASSWORD_LENGTH){
+			password[2 + current_password_length] = nextCharacter;   // password[] is "P:dddd\n"
+			current_password_length++;
+		}
+	}else if (nextCharacter == '#'){
+		if (current_password_length == PASSWORD_LENGTH){             // only a complete PIN is sent
+			HAL_UART_Transmit(&huart6, (uint8_t*)password, sizeof(password), 100);
+			current_password_length = 0;
+			memcpy(password, "P:0000\n", sizeof(password));
+		}
+	}else if (nextCharacter == '*'){
 		char message[] = "C\n";
-		HAL_UART_TRANSMIT(&huart6, &message, sizeof(message) - 1, 1);
-	}else if(nextCharacter == "A"){
+		HAL_UART_Transmit(&huart6, (uint8_t*)message, sizeof(message) - 1, 100);
+		current_password_length = 0;
+		memcpy(password, "P:0000\n", sizeof(password));
+	}else if (nextCharacter == 'A'){
 		char message[] = "M:HELP\n";
-		HAL_UART_Transmit(&huart6, &message, sizeof(message)-1, 1);
-	}else if(nextCharacter == "B"){
-		char message[] = "M:HELLO!\n";
-		HAL_UART_Transmit(&huart6, &message, sizeof(message)-1, 1);
-	}else if(nextCharacter == "C"){
+		HAL_UART_Transmit(&huart6, (uint8_t*)message, sizeof(message) - 1, 100);
+	}else if (nextCharacter == 'B'){
+		char message[] = "M:READY\n";
+		HAL_UART_Transmit(&huart6, (uint8_t*)message, sizeof(message) - 1, 100);
+	}else if (nextCharacter == 'C'){
 		char message[] = "M:Enter Password!\n";
-		HAL_UART_Transmit(&huart6, &message, sizeof(message)-1, 1);
-	}else if(nextCharacter == "D"){
+		HAL_UART_Transmit(&huart6, (uint8_t*)message, sizeof(message) - 1, 100);
+	}else if (nextCharacter == 'D'){
 		char message[] = "M:Press \'*\' to clear!\n";
-		HAL_UART_Transmit(&huart6, &message, sizeof(message)-1, 1);
+		HAL_UART_Transmit(&huart6, (uint8_t*)message, sizeof(message) - 1, 100);
 	}
 }
+void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart)
+{
+  if (huart->Instance != USART6)          // every UART shares this callback
+    return;
 
-void HAL_UART_RxCpltCallback(UART_HandleTypeDef* huart){
-	if(huart->Instance == USART6){
-		rx_flax = 1;
-		HAL_UART_Receive_IT(&huart, &rx_byte, 1);
-	}
+  if (rx_byte == '\n')                    // ---- end of a message line ----
+  {
+    if (!rx_discarding && rx_len > 0)
+    {
+      if (!line_ready)                    // main loop took the previous line
+      {
+        memcpy(rx_line, rx_build, rx_len);
+        rx_line[rx_len] = '\0';
+        line_ready = 1;                   // <-- the "event" the main loop sees
+        bt_lines_received++;
+      }
+      else
+      {
+        bt_lines_dropped++;               // main loop hasn't taken the last one yet
+      }
+    }
+    rx_len = 0;                           // start fresh for the next line
+    rx_discarding = 0;
+  }
+  else if (rx_byte != '\r')               // ignore CR if a terminal sends CR+LF
+  {
+    if (rx_discarding)
+    {
+      // skipping the rest of a bad line until '\n'
+    }
+    else if (rx_len < BT_LINE_MAX)
+    {
+      rx_build[rx_len++] = (char)rx_byte; // append
+    }
+    else
+    {
+      rx_discarding = 1;                  // too long - throw the whole line away
+      bt_lines_dropped++;
+    }
+  }
+
+  // RE-ARM on EVERY path - each call only listens for ONE byte.
+  HAL_UART_Receive_IT(&huart6, &rx_byte, 1);
 }
 
+void HAL_UART_ErrorCallback(UART_HandleTypeDef *huart)
+{
+  if (huart->Instance != USART6)
+    return;
+
+  bt_uart_errors++;
+  HAL_UART_Receive_IT(&huart6, &rx_byte, 1);   // returns HAL_BUSY (harmless) if still armed
+}
 
 /* USER CODE END 4 */
 

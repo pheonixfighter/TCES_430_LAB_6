@@ -158,11 +158,11 @@ void keypad_initialize(void){
  * A3 (F8)  -> input pull-up, falling-edge EXTI
  */
 void keypad_idle(void){
-	for (int j = 0; j < KEYPAD_ROW_COLUMN_NUMBER; j++){
-		keypad_pin_output(COLUMN_GPIO_PORTS[j], COLUMN_GPIO_PINS[j], GPIO_PIN_RESET);
-	}
 	for (int i = 0; i < KEYPAD_ROW_COLUMN_NUMBER; i++){
 		keypad_pin_input_pullup(ROW_GPIO_PORTS[i], ROW_GPIO_PINS[i], GPIO_MODE_IT_FALLING);
+	}
+	for (int j = 0; j < KEYPAD_ROW_COLUMN_NUMBER; j++){
+		keypad_pin_output(COLUMN_GPIO_PORTS[j], COLUMN_GPIO_PINS[j], GPIO_PIN_RESET);
 	}
 }
 
@@ -224,12 +224,17 @@ static void keypad_handle_press(void){
  * Returns the next value in the keypad character buffer
  */
 char keypad_buffer_return(void){
-	keypad_disable_interrupts();
-	char next_value = keypad_character_buffer[i];
-	for(int i = 1; i < keypad_character_buffer_index; i++){
-		keypad_character_buffer[i - 1] = keypad_character_buffer[i];
+	char next_value = 0;
+	uint32_t primask = __get_PRIMASK();
+	__disable_irq();
+	if (keypad_character_buffer_index > 0){
+		next_value = keypad_character_buffer[0];
+		for (int i = 1; i < keypad_character_buffer_index; i++){
+			keypad_character_buffer[i - 1] = keypad_character_buffer[i];
+		}
+		keypad_character_buffer_index--;
 	}
-	keypad_enable_interrupts();
+	__set_PRIMASK(primask);
 	return next_value;
 }
 
