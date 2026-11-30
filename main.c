@@ -46,6 +46,8 @@ UART_HandleTypeDef huart6;
 /* USER CODE BEGIN PV */
 static char password[PASSWORD_LENGTH + 3] = "P:0000\n";
 static int current_password_length = 0;
+static uint8_t rx_flag = 0;
+volatile uint8_t rx_byte;
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -300,6 +302,13 @@ void decode_keypad_buffer(){
 	}else if(nextCharacter == "D"){
 		char message[] = "M:Press \'*\' to clear!\n";
 		HAL_UART_Transmit(&huart6, &message, sizeof(message)-1, 1);
+	}
+}
+
+void HAL_UART_RxCpltCallback(UART_HandleTypeDef* huart){
+	if(huart->Instance == USART6){
+		rx_flax = 1;
+		HAL_UART_Receive_IT(&huart, &rx_byte, 1);
 	}
 }
 
