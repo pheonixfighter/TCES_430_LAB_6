@@ -401,10 +401,10 @@ void decode_keypad_buffer(void){
 		char message[] = "M:READY\n";
 		HAL_UART_Transmit(&huart6, (uint8_t*)message, sizeof(message) - 1, 100);
 	}else if (nextCharacter == 'C'){
-		char message[] = "M:Enter Password!\n";
+		char message[] = "M:Bored\n";
 		HAL_UART_Transmit(&huart6, (uint8_t*)message, sizeof(message) - 1, 100);
 	}else if (nextCharacter == 'D'){
-		char message[] = "M:Press \'*\' to clear!\n";
+		char message[] = "M:\'*\'=rst\n";
 		HAL_UART_Transmit(&huart6, (uint8_t*)message, sizeof(message) - 1, 100);
 	}
 }
